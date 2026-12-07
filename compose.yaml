@@ -1,0 +1,56 @@
+# Jellykeeperr stack. Managed by scripts/stack.sh (or `docker compose up -d --build` from the stack folder).
+# Autostarts on boot via Docker's restart policy (docker.service must be enabled).
+# Isolated: own project + network, capped resources, read-only root FS.
+name: jellybot
+
+services:
+  jellybot:
+    build:
+      context: .
+      args:
+        # UID/GID the container runs as; match the owner of your media files if subtitles write sidecars.
+        APP_UID: ${JELLYBOT_UID:-1000}
+        APP_GID: ${JELLYBOT_GID:-100}
+    image: jellybot:local
+    container_name: jellybot
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      JELLYBOT_DATA_DIR: /data
+      JELLYBOT_DB_PATH: /data/jellybot.sqlite3
+      JELLYBOT_MEDIA_ROOT: /media
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # lets the container reach services on the host (e.g. Hermes)
+    ports:
+      # Private API (Hermes skill) and the /ui dashboard. Loopback only by default (use an SSH tunnel);
+      # set JELLYBOT_PUBLISH_ADDR to the host's LAN IP to reach /ui directly. Both stay token-protected.
+      - "${JELLYBOT_PUBLISH_ADDR:-127.0.0.1}:8095:8095"
+    volumes:
+      - jellybot-data:/data
+      # Media library. Read-only by default; set JELLYBOT_MEDIA_MOUNT_MODE=rw only when
+      # strict-SRT sidecar writes are enabled (JELLYBOT_DRY_RUN=false + subtitle provider).
+      - ${JELLYBOT_MEDIA_HOST_PATH:-./media}:/media:${JELLYBOT_MEDIA_MOUNT_MODE:-ro}
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    user: "${JELLYBOT_UID:-1000}:${JELLYBOT_GID:-100}"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks: [jellybot]
+
+volumes:
+  jellybot-data:
+
+networks:
+  jellybot:
+    name: jellybot

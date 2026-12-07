@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar
@@ -50,7 +51,7 @@ NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 ALLOWED_UPDATES = ["message", "callback_query"]
 
 RETRY_STATES = frozenset({S.FAILED})
-ALT_STATES = frozenset({S.AWAITING_APPROVAL, S.AWAITING_EXCEPTION, S.QUEUED, S.STALLED, S.FAILED})
+ALT_STATES = frozenset({S.AWAITING_APPROVAL, S.AWAITING_EXCEPTION, S.QUEUED, S.DOWNLOADING, S.STALLED, S.FAILED})
 
 OWNER_COMMANDS = [
     ("pending", "Re-send pending approval cards"),
@@ -61,6 +62,7 @@ OWNER_COMMANDS = [
     ("alt", "Propose an alternative release: /alt R42"),
     ("health", "Service availability"),
     ("errors", "Last 10 failed requests"),
+    ("say", "Post as Jelly-bot in Discord: /say (list) or /say <n|R42|#channel> <text>"),
     ("verify", "Dashboard onboarding: /verify <code>"),
     ("help", "Owner commands"),
 ]
@@ -88,6 +90,7 @@ class TelegramBot:
         self.core = core
         self.s = settings or core.s
         self.hermes_chat = hermes_chat
+        self.discord: Any = None  # DiscordBot, set by wiring; used by /say
         self.audit_cooldown_s = audit_cooldown_s
         self._audit_last: dict[int | None, float] = {}
         self.app: Application | None = None
@@ -225,6 +228,8 @@ class TelegramBot:
         if parsed is None:
             return await self._hermes(text)
         cmd, args = parsed
+        if cmd == "say":  # needs the raw text (keeps line breaks)
+            return await self._cmd_say(text)
         handler = self._COMMANDS.get(cmd)
         if handler is None:
             return "Unknown command. /help"
@@ -321,6 +326,26 @@ class TelegramBot:
     async def _cmd_errors(self, args: list[str]) -> str:
         failed = await self.core.repo.list_by_state((S.FAILED.value,))
         return render.tg_errors_html(list(reversed(failed[-10:])))
+
+    async def _cmd_say(self, text: str) -> str:
+        """`/say` lists the Discord channels; `/say <n|R42|#channel|channel id> <message>` posts as the bot."""
+        if self.discord is None:
+            return "Discord is not enabled."
+        parts = re.split(r"\s+", text.strip(), maxsplit=2)  # "/say", target, message (line breaks kept)
+        target = parts[1] if len(parts) > 1 else ""
+        body = parts[2] if len(parts) > 2 else ""
+        if not target:
+            targets = self.discord.say_targets()
+            if not targets:
+                return "No Discord channels available (is the bot connected?)."
+            lines = [f"{i}. {html_escape(label)}" for i, (label, _) in enumerate(targets, 1)]
+            return ("<b>Discord channels</b>\n" + "\n".join(lines[:80]) +
+                    "\n\n/say &lt;number&gt; &lt;message&gt; — post there\n"
+                    "/say R42 &lt;message&gt; — reply under that request's status message\n"
+                    "/say #channel &lt;message&gt; — by name (when unique)\nNobody is pinged.")
+        if not body.strip():
+            return "Usage: /say &lt;number|R42|#channel&gt; &lt;message&gt;"
+        return html_escape(await self.discord.say(target, body))
 
     async def _cmd_verify(self, args: list[str]) -> str:
         if not args:

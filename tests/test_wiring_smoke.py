@@ -46,3 +46,30 @@ async def test_app_boots_offline_and_stops(settings):
         assert t.exception() is None, t.exception()
     await app.close()
     await conn.close()
+
+
+async def test_bot_start_failure_is_retried_in_background_and_never_raises():
+    import asyncio
+
+    from jellybot.wiring import _start_with_retry
+
+    class FlakyBot:
+        def __init__(self):
+            self.starts = self.stops = 0
+
+        async def start(self):
+            self.starts += 1
+            if self.starts < 3:
+                raise TimeoutError("telegram timed out")
+
+        async def stop(self):
+            self.stops += 1
+
+    bot, stop = FlakyBot(), asyncio.Event()
+    await asyncio.wait_for(_start_with_retry("telegram", bot, stop, first_delay_s=0.01, max_delay_s=0.02), 2)
+    assert bot.starts == 3 and bot.stops == 2
+
+    stop.set()  # shutting down: gives up quietly
+    never = FlakyBot()
+    never.starts = -100
+    await asyncio.wait_for(_start_with_retry("telegram", never, stop, first_delay_s=0.01), 2)

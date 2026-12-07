@@ -74,7 +74,7 @@ class Availability(StrEnum):
     ONLINE = "online"
     BUSY = "busy"  # model loaded but saturated; still accepts requests
     DEGRADED = "degraded"  # AI up, some media service down; requests accepted, flagged
-    OFFLINE = "offline"  # Hermes or exact model unavailable -> new requests blocked
+    OFFLINE = "offline"  # Hermes or exact model unavailable -> new requests blocked only if ai_required_for_requests
 
     @property
     def public(self) -> str:

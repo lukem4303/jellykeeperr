@@ -96,8 +96,9 @@ python3 ~/.hermes/skills/media/jellybot/scripts/jellybot.py health   # with the 
 
 Jellykeeperr's `/health` (and the skill's `health` command) reports `components.hermes.ok: true` once the gateway
 answers.
-Jellykeeperr only reports itself online when Hermes is healthy **and** the `qwen4-35b-a3b` model is loaded in
-LM Studio, unless you set `JELLYBOT_REQUIRE_MODEL_LOADED=false`.
+The AI layer counts as online when Hermes is healthy **and** your `JELLYBOT_LMSTUDIO_MODEL_ID` model is loaded in
+LM Studio (`JELLYBOT_REQUIRE_MODEL_LOADED=false` accepts a downloaded model). While it is offline, requests keep
+working and problems arrive as plain Telegram alerts, unless you set `JELLYBOT_AI_REQUIRED_FOR_REQUESTS=true`.
 
 ## What Hermes can and cannot do
 

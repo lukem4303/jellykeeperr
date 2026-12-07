@@ -48,7 +48,7 @@ class FakeAvail:
         self.state = st
 
     def summary(self):
-        return {"model": "qwen4-35b-a3b"}
+        return {"model": "example-model-7b"}
 
 
 class FakeOwner:
@@ -221,7 +221,7 @@ async def test_submit_is_pending_approval_and_replay_is_idempotent(make_env):
 
 
 async def test_submit_while_offline_is_503(make_env):
-    env = await make_env()
+    env = await make_env(ai_required_for_requests=True)
     env.avail.state = Availability.OFFLINE
     r = await env.client.post("/api/v1/requests", headers=AUTH, json=submit_body())
     assert r.status_code == 503 and r.json()["message"] == OFFLINE_MESSAGE
@@ -298,7 +298,8 @@ async def test_proposal_state_matrix_matches_the_state_machine(make_env):
         ("retry", (S.FAILED,), 201),
         ("retry", (S.SEARCHING, S.AWAITING_EXCEPTION), 409),
         ("alternative", (S.SEARCHING, S.AWAITING_APPROVAL, S.GRABBING, S.QUEUED, S.STALLED), 201),
-        ("alternative", (S.SEARCHING, S.AWAITING_APPROVAL, S.GRABBING, S.QUEUED, S.DOWNLOADING), 409),
+        ("alternative", (S.SEARCHING, S.AWAITING_APPROVAL, S.GRABBING, S.QUEUED, S.DOWNLOADING), 201),
+        ("alternative", (S.SEARCHING, S.AWAITING_APPROVAL, S.GRABBING, S.QUEUED, S.DOWNLOADING, S.IMPORTING), 409),
         ("alternative", (S.SEARCHING, S.AWAITING_EXCEPTION), 201),
         ("cancel", (S.SEARCHING, S.AWAITING_APPROVAL, S.GRABBING, S.QUEUED, S.IMPORTING, S.AVAILABLE), 409),
         ("cancel", (S.SEARCHING, S.AWAITING_APPROVAL, S.GRABBING, S.QUEUED), 201),

@@ -302,7 +302,11 @@ class HealthMonitor:
 
     def _ai_alert_text(self, ai_now: str) -> str:
         h, m = self._components[HERMES], self._components[LMSTUDIO]
+        blocking = self.s.ai_required_for_requests
         if ai_now == "offline":
-            return (f"Jellykeeperr AI is OFFLINE - new requests are blocked. Hermes: {h.detail}. "
+            effect = ("new requests are blocked" if blocking
+                      else "requests still work; problems come to you as plain alerts")
+            return (f"Jellykeeperr AI is OFFLINE - {effect}. Hermes: {h.detail}. "
                     f"Model {self.s.lmstudio_model_id}: {m.detail}. Approved requests keep running.")
-        return "Jellykeeperr AI is back ONLINE - new requests are accepted again."
+        return ("Jellykeeperr AI is back ONLINE - new requests are accepted again." if blocking
+                else "Jellykeeperr AI is back ONLINE - Hermes handles problem reports again.")

@@ -29,7 +29,8 @@ TRANSITIONS: dict[S, frozenset[S]] = {
     # GRABBING: approved release missing/changed in the *arr -> re-proposed (back to an approval state).
     S.GRABBING: frozenset({S.QUEUED, S.AWAITING_APPROVAL, S.AWAITING_EXCEPTION, S.FAILED, S.CANCELLED}),
     S.QUEUED: frozenset({S.DOWNLOADING, S.IMPORTING, S.STALLED, S.FAILED, S.CANCELLED, S.SEARCHING}),
-    S.DOWNLOADING: frozenset({S.STALLED, S.IMPORTING, S.FAILED, S.CANCELLED}),
+    # DOWNLOADING -> SEARCHING: the owner swapped the release (/alt); the old torrent is removed first.
+    S.DOWNLOADING: frozenset({S.STALLED, S.IMPORTING, S.FAILED, S.CANCELLED, S.SEARCHING}),
     S.STALLED: frozenset({S.DOWNLOADING, S.IMPORTING, S.SEARCHING, S.FAILED, S.CANCELLED}),
     S.IMPORTING: frozenset({S.CHECKING_SUBTITLES, S.AVAILABLE, S.FAILED}),
     # Missing SRT never fails playable media: CHECKING_SUBTITLES only goes to AVAILABLE.

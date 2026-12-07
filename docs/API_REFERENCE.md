@@ -58,7 +58,7 @@ Do not use endpoints not listed here without verifying them first.
 - UNVERIFIED: original format guaranteed without sub_format → validate by extension AND content.
 
 ## LM Studio
-- `GET /api/v1/models` (optional `Authorization: Bearer`) → `models[]{key,…,loaded_instances[]}`; loaded ⇔ `loaded_instances` non-empty. Verified live: model key `qwen4-35b-a3b`.
+- `GET /api/v1/models` (optional `Authorization: Bearer`) → `models[]{key,…,loaded_instances[]}`; loaded ⇔ `loaded_instances` non-empty. The model key is the one set in `JELLYBOT_LMSTUDIO_MODEL_ID`.
 - Fallback `GET /api/v0/models` → `data[]{id,state}` (`loaded`/`not-loaded`).
 - Never call chat/completions or load endpoints from Jellykeeperr.
 

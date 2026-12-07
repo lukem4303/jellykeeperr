@@ -10,7 +10,7 @@ Requests come in on Discord. You approve the exact torrent on Telegram. Nothing 
 ![Discord](https://img.shields.io/badge/requests-Discord-5865F2?logo=discord&logoColor=white)
 ![Telegram](https://img.shields.io/badge/approvals-Telegram-26A5E4?logo=telegram&logoColor=white)
 ![CI](https://github.com/lukem4303/jellykeeperr/actions/workflows/ci.yml/badge.svg)
-![Version](https://img.shields.io/badge/version-0.1.0-informational)
+![Version](https://img.shields.io/badge/version-0.2.0-informational)
 
 [Features](#-features) ·
 [How it works](#-how-it-works) ·
@@ -100,7 +100,7 @@ Full spec: [`docs/REQUEST_FLOW.md`](docs/REQUEST_FLOW.md)
 - Radarr, Sonarr, Prowlarr (synced to both), qBittorrent behind a VPN, and Jellyfin;
 - a Discord bot and a Telegram bot.
 
-*Optional:* [Hermes](hermes_skill/README.md) with an LM Studio model, for plain-language problem explanations. Without it, problems arrive as plain Telegram alerts.
+*Optional:* [Hermes](hermes_skill/README.md) with an LM Studio model, for plain-language problem explanations. Without it (or while it's down), problems arrive as plain Telegram alerts and requests keep working.
 
 ```bash
 git clone https://github.com/lukem4303/jellykeeperr.git && cd jellykeeperr
@@ -148,6 +148,7 @@ Then open the dashboard at `http://<publish-addr>:8095/ui/` and follow the onboa
 | `/pending` · `/active` | Requests awaiting you · in progress |
 | `/status R12` · `/cancel R12` · `/retry R12` · `/alt R12` | Manage one request |
 | `/health` · `/errors` | Service health · recent errors |
+| `/say` · `/say 3 <text>` · `/say R12 <text>` | List Discord channels · post as the bot · reply under a request (never pings) |
 
 Free text goes to Hermes when it's online.
 
@@ -179,6 +180,7 @@ All settings live in `~/stacks/jellybot/.env`, with the `JELLYBOT_` prefix. (The
 | `MEDIA_HOST_PATH` | Host path of your media library (mounted read-only at `/media`) | — |
 | `UID` / `GID` | User/group the container runs as; match your media files' owner for subtitle writes | `1000` / `100` |
 | `LMSTUDIO_URL` / `HERMES_*` | Optional AI layer; blank = disabled | — |
+| `AI_REQUIRED_FOR_REQUESTS` | Refuse new requests while the AI layer is offline | `false` |
 
 > [!IMPORTANT]
 > Keep every title in Radarr/Sonarr **unmonitored**. Otherwise their RSS sync can grab releases that bypass your approval.
@@ -248,7 +250,7 @@ docs/            design, request flow, API reference, security review
 
 | Symptom | Fix |
 |---|---|
-| **Discord shows Jellykeeperr offline** | Run `/health` in Telegram. Usually the LM Studio model isn't loaded, or the Hermes gateway is down. `JELLYBOT_REQUIRE_MODEL_LOADED=false` accepts a downloaded but unloaded model. |
+| **Discord shows Jellykeeperr offline** | Only happens with `JELLYBOT_AI_REQUIRED_FOR_REQUESTS=true` (by default requests work without the AI). Run `/health` in Telegram: usually the LM Studio model isn't loaded or the Hermes gateway is down. `JELLYBOT_REQUIRE_MODEL_LOADED=false` accepts a downloaded but unloaded model. |
 | **Hermes doesn't reply on Telegram** | Restart the Hermes gateway (e.g. `systemctl --user restart hermes-gateway` for a systemd user install). Jellykeeperr's own bot is unaffected. |
 | **No approval cards arrive** | Check that the owner user and chat IDs match, and that you pressed *Start* on the bot. |
 | **"Searching is temporarily unavailable"** | Every *arr indexer is disabled. Check Prowlarr → Indexers, then *arr → Settings → Indexers → **Test All**. |
@@ -258,6 +260,7 @@ docs/            design, request flow, API reference, security review
 | **Downloads you didn't request** | A title is monitored in Radarr/Sonarr. Unmonitor it. |
 | **"Release expired"** | The *arr release cache lasts 30 min. Jellykeeperr re-searches and re-proposes automatically. |
 | **No subtitles** | Set `JELLYBOT_OPENSUBTITLES_*` and `JELLYBOT_MEDIA_MOUNT_MODE=rw`. Never blocks availability. |
+| **Changed `.env` but nothing changed** (e.g. a new Discord server has no commands) | Run `scripts/stack.sh up`. It recreates the container so the new `.env` is loaded; `docker restart` keeps the old settings. |
 | **Container keeps restarting** | `scripts/stack.sh logs`; `docker inspect jellybot --format '{{.State.OOMKilled}}'`. |
 
 </details>

@@ -64,7 +64,8 @@ _EVENT_ID = re.compile(r"^E[0-9a-f]{8,32}$")
 PROPOSABLE: dict[str, frozenset[S]] = {
     "exception": frozenset({S.AWAITING_EXCEPTION}),
     "retry": frozenset({S.FAILED}),
-    "alternative": frozenset({S.AWAITING_APPROVAL, S.AWAITING_EXCEPTION, S.QUEUED, S.STALLED, S.FAILED}),
+    "alternative": frozenset({S.AWAITING_APPROVAL, S.AWAITING_EXCEPTION, S.QUEUED, S.DOWNLOADING, S.STALLED,
+                              S.FAILED}),
     "cancel": frozenset(s for s in S if is_cancellable(s)),
 }
 

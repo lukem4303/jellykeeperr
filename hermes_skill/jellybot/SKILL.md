@@ -1,7 +1,7 @@
 ---
 name: jellybot
 description: Diagnose and explain Jellykeeperr media requests (Radarr/Sonarr/qBittorrent/Jellyfin/subtitles) for the owner, answer Jellykeeperr events, and propose actions that only the owner can approve in Jellykeeperr's Telegram chat.
-version: 0.1.0
+version: 0.2.0
 author: Jellykeeperr
 license: MIT
 platforms: [linux]

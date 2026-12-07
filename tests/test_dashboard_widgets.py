@@ -174,7 +174,7 @@ async def test_every_widget_present_with_contract_shape(settings, repo):
     system = dict(by["system"].data["rows"])
     assert system["Uptime"] == "1h 02m"
     assert system["Outbox backlog"] == 2
-    assert system["Version"] == "0.1.0"
+    assert system["Version"] == "0.2.0"
     assert system["DB size"] != "n/a"
     assert system["Process RSS"] != "n/a"
 

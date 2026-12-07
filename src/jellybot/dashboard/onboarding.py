@@ -340,7 +340,7 @@ async def _ai_test(ctx: DashboardContext) -> StepResult:
         Check(name="Hermes health", ok=bool(hm.get("ok")), detail=_clean(str(hm.get("detail", "not checked"))),
               hint="Hermes /health must answer 200 with status ok (JELLYBOT_HERMES_HEALTH_URL)"),
         Check(name="availability", ok=state is not Availability.OFFLINE, detail=_clean(state.value),
-              hint="Fix the two checks above: new requests are blocked while OFFLINE"),
+              hint="Fix the two checks above: while OFFLINE, problems arrive as plain alerts (and new requests are refused if JELLYBOT_AI_REQUIRED_FOR_REQUESTS=true)"),
     ]
     if state is Availability.OFFLINE:
         return StepResult(status="failed", checks=checks, message="AI is OFFLINE")

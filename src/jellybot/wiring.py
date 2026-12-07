@@ -31,15 +31,38 @@ class App:
     loops: dict[str, Loop] = field(default_factory=dict)
     _starters: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
     _closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+    _background: list[asyncio.Task] = field(default_factory=list)
 
     async def start(self) -> None:
         for fn in self._starters:
             await fn()
 
     async def close(self) -> None:
+        for t in self._background:
+            t.cancel()
         for fn in reversed(self._closers):
             with contextlib.suppress(Exception):
                 await fn()
+
+
+async def _start_with_retry(name: str, bot: Any, stop: asyncio.Event, *, first_delay_s: float = 5.0,
+                            max_delay_s: float = 300.0) -> None:
+    """Start `bot` (an object with async start()/stop()), retrying with exponential backoff until it works or
+    `stop` is set. Never raises."""
+    delay = first_delay_s
+    while not stop.is_set():
+        try:
+            await bot.start()
+            return
+        except Exception as e:  # noqa: BLE001 - any start failure is retried, never fatal
+            log.warning("%s start failed (%s); retrying in %.0f s", name, type(e).__name__, delay)
+            with contextlib.suppress(Exception):
+                await bot.stop()
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=delay)
+        except TimeoutError:
+            pass
+        delay = min(delay * 2, max_delay_s)
 
 
 def _health_check(client: Any) -> Callable[[], Awaitable[bool]]:
@@ -166,6 +189,7 @@ async def build(s: Settings, repo: Repo, stop: asyncio.Event) -> App:
     discord_bot = DiscordBot(core, title_search=_title_search(radarr, sonarr)) if s.discord_enabled else None
     core.owner = telegram
     core.users = discord_bot
+    telegram.discord = discord_bot  # owner /say relay
 
     core.vpn = vpn_monitor  # intake gate: a request is refused while the VPN is not live
     arrs = {k: v for k, v in (('movie', radarr), ('tv', sonarr)) if v is not None}
@@ -203,7 +227,10 @@ async def build(s: Settings, repo: Repo, stop: asyncio.Event) -> App:
             log.info("reconciled %s in-flight request(s)", n)
         except Exception:
             log.exception("startup reconcile failed; monitor will retry on its normal cycle")
-        await telegram.start()
+        # A Telegram outage at boot must not block Discord, the workers or the API: start it in the background
+        # with backoff (the owner bot is optional for everything except approvals, which simply wait).
+        app._background.append(asyncio.create_task(_start_with_retry("telegram", telegram, stop),
+                                                   name="telegram-start"))
         if discord_bot is not None:
             await discord_bot.start()
 

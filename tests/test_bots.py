@@ -244,7 +244,7 @@ async def test_submit_is_idempotent_on_interaction_id(settings, repo):
 
 
 async def test_offline_message_passes_through_exactly(settings, repo):
-    s = dsettings(settings)
+    s = dsettings(settings, ai_required_for_requests=True)
     core, _owner, tg = make_core(s, repo, Availability.OFFLINE)
     bot = DiscordBot(core, s)
     res = await bot.submit(caller(), title="Nosferatu", year=1922, media_type=MediaType.MOVIE, season=None)
@@ -252,6 +252,15 @@ async def test_offline_message_passes_through_exactly(settings, repo):
     assert res.message == OFFLINE_MESSAGE
     assert res.request is None and tg.sent == []
     assert bot.status_text(caller()) == "Jellykeeperr is **offline**."
+
+
+async def test_ai_offline_does_not_block_requests_by_default(settings, repo):
+    s = dsettings(settings)
+    core, _owner, _tg = make_core(s, repo, Availability.OFFLINE)
+    bot = DiscordBot(core, s)
+    res = await bot.submit(caller(), title="Nosferatu", year=1922, media_type=MediaType.MOVIE, season=None)
+    assert res.ok and res.request is not None
+    assert bot.status_text(caller()) == "Jellykeeperr is **online**."
 
 
 async def test_tv_without_season_is_refused_before_any_write(settings, repo):
@@ -676,3 +685,50 @@ def test_download_progress_edit_schedule():
     assert not due(t0 + 20 * 60 + 120, t0 + 20 * 60, "d") and due(t0 + 25 * 60, t0 + 20 * 60, "d")
     # a state change is always shown immediately
     assert t.should_edit(1, "importing", "e", t0 + 25 * 60, t0 + 25 * 60 + 1)
+
+
+# --- owner /say (Telegram -> Discord) ------------------------------------------------------------
+
+class _SayDiscord(DiscordBot):
+    def __init__(self, core, s, targets):
+        super().__init__(core, s)
+        self._targets = targets
+        self.sent: list[tuple[int, str, int | None]] = []
+        self.client.is_ready = lambda: True
+
+    def say_targets(self):
+        return self._targets
+
+    async def _send_text(self, channel_id, text, reply_to=None):
+        self.sent.append((channel_id, text, reply_to))
+
+
+async def test_say_lists_channels_and_posts(settings, repo):
+    s = dsettings(settings)
+    core, owner, _tg = make_core(s, repo)
+    d = _SayDiscord(core, s, [("Server A › #general", 100), ("Server A › #movies", 101), ("Server B › #movies", 200)])
+    owner.discord = d
+    listing = await owner.handle_text("/say", 111, 111)
+    assert "1. Server A › #general" in listing and "3. Server B › #movies" in listing
+    assert await owner.handle_text("/say 2 hello\nsecond line", 111, 111) == "Sent to Server A › #movies."
+    assert d.sent[-1] == (101, "hello\nsecond line", None)
+    assert await owner.handle_text("/say #general hi", 111, 111) == "Sent to Server A › #general."
+    assert "several servers" in await owner.handle_text("/say #movies hi", 111, 111)
+    assert "Unknown channel" in await owner.handle_text("/say 999 hi", 111, 111)
+    assert await owner.handle_text("/say 200 hi", 111, 111) == "Sent to Server B › #movies."
+    assert "Usage" in await owner.handle_text("/say 1", 111, 111)
+    assert len(d.sent) == 3
+
+
+async def test_say_replies_under_request_and_ignores_non_owner(settings, repo):
+    s = dsettings(settings)
+    core, owner, _tg = make_core(s, repo)
+    d = _SayDiscord(core, s, [("Server A › #general", 100)])
+    owner.discord = d
+    res = await d.submit(caller(), title="Nosferatu", year=1922, media_type=MediaType.MOVIE, season=None)
+    await repo.update_fields(res.request.id, discord_channel_id="100", discord_message_id="777")
+    pid = res.request.public_id
+    assert await owner.handle_text(f"/say {pid} almost done", 111, 111) == f"Sent to {pid} (Nosferatu)."
+    assert d.sent[-1] == (100, "almost done", 777)
+    assert await owner.handle_text("/say 1 hi", 999, 999) is None  # non-owner: no reply, nothing sent
+    assert len(d.sent) == 1

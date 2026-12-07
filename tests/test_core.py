@@ -74,8 +74,14 @@ async def propose_request(c, repo, req):
 
 
 async def test_offline_rejects_new_requests(settings, repo):
-    r = await submit(make(settings, repo, Availability.OFFLINE))
+    s = settings.model_copy(update={"ai_required_for_requests": True})
+    r = await submit(make(s, repo, Availability.OFFLINE))
     assert not r.ok and r.message == OFFLINE_MESSAGE
+
+
+async def test_offline_ai_accepts_requests_by_default(settings, repo):
+    r = await submit(make(settings, repo, Availability.OFFLINE))
+    assert r.ok
 
 
 async def test_submit_creates_resolving_request_and_sends_no_card(settings, repo):

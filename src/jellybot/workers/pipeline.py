@@ -182,6 +182,12 @@ def title_matches(release_title: str, canonical: str) -> bool:
     return not rest or bool(_TITLE_NEXT.match(rest[0]))
 
 
+def _imdb_num(value: object) -> int | None:
+    """IMDb id as a number: indexers report `tt0013442`, `0013442` or 13442 for the same title; 0/blank = None."""
+    s = str(value or "").strip().lower().removeprefix("tt")
+    return (int(s) or None) if s.isdigit() else None
+
+
 def identity_ok(req: RequestRow, raw: dict, rc: ReleaseCandidate) -> bool:
     """Hard identity check of one search result against the request.
 
@@ -193,9 +199,9 @@ def identity_ok(req: RequestRow, raw: dict, rc: ReleaseCandidate) -> bool:
         tmdb = _opt_int(raw.get("tmdbId"))
         if tmdb and req.tmdb_id:
             return tmdb == int(req.tmdb_id)
-        imdb = str(raw.get("imdbId") or "").lower()
+        imdb = _imdb_num(raw.get("imdbId"))
         if imdb and req.imdb_id:
-            return imdb == str(req.imdb_id).lower()
+            return imdb == _imdb_num(req.imdb_id)
         return title_matches(rc.title, canonical) and rc.year is not None and rc.year == req.year
     tvdb = _opt_int(raw.get("tvdbId"))
     if tvdb and req.tvdb_id:
@@ -1041,7 +1047,7 @@ class PipelineWorker:
     async def _apply_alternative(self, req: RequestRow, appr: dict) -> None:
         """Find another: exclude the offered release(s), withdraw the cards, search again."""
         state = req.state_enum
-        allowed = {S.AWAITING_APPROVAL, S.AWAITING_EXCEPTION, S.QUEUED, S.STALLED, S.FAILED}
+        allowed = {S.AWAITING_APPROVAL, S.AWAITING_EXCEPTION, S.QUEUED, S.DOWNLOADING, S.STALLED, S.FAILED}
         if state not in allowed or not can_transition(state, S.SEARCHING):
             await self._consume(appr["token"])
             if state not in TERMINAL_STATES:

@@ -284,9 +284,12 @@ class DiscordBot:
             guild = discord.Object(id=gid)
             tree.copy_global_to(guild=guild)
             try:
-                await tree.sync(guild=guild)
+                synced = await tree.sync(guild=guild)
+                log.info("synced %d slash commands to guild %s", len(synced), gid)
             except discord.HTTPException as e:
                 log.error("command sync failed for guild %s: %s", gid, e.status)
+            except Exception:  # one guild must never block the others
+                log.exception("command sync failed for guild %s", gid)
 
     # --- command logic (no discord objects) ----------------------------------------------
     async def submit(self, caller: Caller, *, title: str, year: int | None, media_type: MediaType,
@@ -322,7 +325,7 @@ class DiscordBot:
     def status_text(self, caller: Caller) -> str:
         if not is_authorized(self.s, caller):
             return REFUSAL
-        return f"Jellykeeperr is **{self.core.availability.state.public}**."
+        return f"Jellykeeperr is **{'online' if self.core.accepting_requests else 'offline'}**."
 
     async def requests_text(self, caller: Caller) -> str:
         if not is_authorized(self.s, caller):
@@ -474,6 +477,72 @@ class DiscordBot:
             except (discord.HTTPException, ValueError) as e:
                 log.warning("DM for %s failed: %s", req.public_id, type(e).__name__)
 
+    # --- owner "/say" (relayed from the owner-only Telegram bot) ---------------------------------
+    def say_targets(self) -> list[tuple[str, int]]:
+        """Text channels in the configured guilds the bot can post in, as (label, channel_id), stable order."""
+        out: list[tuple[str, int]] = []
+        for gid in self.s.discord_guild_ids:
+            guild = self.client.get_guild(gid)
+            if guild is None:
+                continue
+            me = guild.me
+            for ch in sorted(guild.text_channels, key=lambda c: (c.position, c.id)):
+                if me is not None and not ch.permissions_for(me).send_messages:
+                    continue
+                out.append((f"{guild.name} › #{ch.name}", ch.id))
+        return out
+
+    async def say(self, target: str, text: str) -> str:
+        """Post the owner's text as the bot. `target`: a number from `say_targets`, a request id (replies to its
+        status message), a #channel name (must be unique) or a channel id in a configured guild.
+        Nobody is ever pinged (no @everyone/roles/users). Returns a plain-text result for the owner."""
+        text = (text or "").strip()
+        if not text:
+            return "Nothing to send."
+        if len(text) > 2000:
+            return f"Too long for Discord ({len(text)}/2000 characters)."
+        if not self.client.is_ready():
+            return "Discord is not connected right now."
+        targets = self.say_targets()
+        t = target.strip()
+        channel_id: int | None = None
+        reply_to: int | None = None
+        label = t
+        pid = render.normalize_public_id(t) if t[:1] in ("r", "R") else None  # bare numbers = channel list
+        if pid is not None:
+            req = await self.core.get_request(pid)
+            if req is None:
+                return f"Unknown request {pid}."
+            if not req.discord_channel_id:
+                return f"{pid} has no Discord status message to reply to."
+            channel_id = int(req.discord_channel_id)
+            reply_to = int(req.discord_message_id) if req.discord_message_id else None
+            label = f"{pid} ({req.title})"
+        elif t.isdigit() and 1 <= int(t) <= len(targets):
+            label, channel_id = targets[int(t) - 1]
+        elif t.isdigit():
+            ids = {cid: lbl for lbl, cid in targets}
+            if int(t) not in ids:
+                return "Unknown channel: use /say to list the channels."
+            channel_id, label = int(t), ids[int(t)]
+        else:
+            name = t.lstrip("#").lower()
+            hits = [(lbl, cid) for lbl, cid in targets if lbl.rsplit("#", 1)[-1].lower() == name]
+            if not hits:
+                return f"No channel named #{name}: use /say to list the channels."
+            if len(hits) > 1:
+                return f"#{name} exists in several servers: use its number from /say."
+            label, channel_id = hits[0]
+        try:
+            await self._send_text(channel_id, text, reply_to)
+        except discord.Forbidden:
+            return f"Not allowed to post in {label}."
+        except (discord.HTTPException, ValueError) as e:
+            log.warning("owner /say to %s failed: %s", channel_id, type(e).__name__)
+            return f"Sending to {label} failed ({type(e).__name__})."
+        await self.core.repo.audit("owner", "discord.say", None, {"channel": channel_id, "chars": len(text)})
+        return f"Sent to {label}."
+
     # --- discord I/O (overridden in tests) ---------------------------------------------------
     async def _edit_message(self, channel_id: int, message_id: int, embed: discord.Embed) -> None:
         msg = self.client.get_partial_messageable(channel_id).get_partial_message(message_id)
@@ -487,6 +556,13 @@ class DiscordBot:
         await channel.send(content=f"<@{user_id}> {text}", reference=reference,
                            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, replied_user=False,
                                                                     users=[discord.Object(id=user_id)]))
+
+    async def _send_text(self, channel_id: int, text: str, reply_to: int | None = None) -> None:
+        channel = self.client.get_partial_messageable(channel_id)
+        reference = None
+        if reply_to:
+            reference = channel.get_partial_message(reply_to).to_reference(fail_if_not_exists=False)
+        await channel.send(content=text, reference=reference, allowed_mentions=NO_MENTIONS)
 
     async def _send_dm(self, user_id: int, text: str) -> None:
         user = self.client.get_user(user_id) or await self.client.fetch_user(user_id)

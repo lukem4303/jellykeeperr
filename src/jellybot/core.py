@@ -223,6 +223,11 @@ class Core:
         return self._callback_secret
 
     # --- submission ---------------------------------------------------------------
+    @property
+    def accepting_requests(self) -> bool:
+        """New requests need the AI layer only when JELLYBOT_AI_REQUIRED_FOR_REQUESTS is on."""
+        return not self.s.ai_required_for_requests or self.availability.state.accepts_new_requests
+
     async def submit_request(
         self, *, source: RequestSource, idempotency_key: str, requester_id: str, requester_name: str,
         media_type: MediaType, title: str, year: int | None, season: int | str | None,
@@ -230,7 +235,7 @@ class Core:
     ) -> SubmitResult:
         """Validate + persist. Read-only from here on: the pipeline searches, the owner approves, then (and only
         then) the media stack is written. No owner card is sent at submit."""
-        if enforce_availability and not self.availability.state.accepts_new_requests:
+        if enforce_availability and not self.accepting_requests:
             return SubmitResult(False, OFFLINE_MESSAGE)
         title = clean_user_text(title)
         if not title:

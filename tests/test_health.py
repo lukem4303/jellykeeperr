@@ -16,7 +16,7 @@ from jellybot.workers.health import HealthMonitor
 
 LM = "http://lm.test:1234"
 HEALTH = "http://hermes.test/health"
-MODEL = "qwen4-35b-a3b"
+MODEL = "example-model-7b"
 ONLINE, OFFLINE, DEGRADED = Availability.ONLINE, Availability.OFFLINE, Availability.DEGRADED
 
 

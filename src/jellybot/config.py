@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     hermes_health_url: str = ""
     health_poll_interval_s: int = 30
     require_model_loaded: bool = True  # False = model "available" (downloaded) is enough
+    # False (default) = requests are accepted whether or not Hermes/LM Studio are up: every decision is a
+    # deterministic Telegram card, and problems become plain alerts while the AI is down.
+    # True = refuse new requests while the AI layer is offline.
+    ai_required_for_requests: bool = False
 
     # --- media services -------------------------------------------------------
     radarr_url: str = ""

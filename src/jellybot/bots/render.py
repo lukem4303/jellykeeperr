@@ -601,9 +601,10 @@ def tg_help_html() -> str:
         "/cancel &lt;Rid&gt; — propose cancellation (confirm with the buttons); also rejects a request "
         "waiting on an exception decision\n"
         "/retry &lt;Rid&gt; — propose a retry (failed requests)\n"
-        "/alt &lt;Rid&gt; — propose an alternative release (awaiting approval, stalled, queued, failed)\n"
+        "/alt &lt;Rid&gt; — propose an alternative release (awaiting approval, queued, downloading, stalled, failed)\n"
         "/health — service availability\n"
         "/errors — last 10 failed requests\n"
+        "/say — post as the bot in Discord (/say lists the channels; nobody is pinged)\n"
         "/help — this message\n"
         "Any other text is sent to Hermes (when online)."
     )

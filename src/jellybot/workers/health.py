@@ -2,8 +2,9 @@
 
 Every `settings.health_poll_interval_s` it checks, read-only:
 
-* LM Studio  `GET /api/v1/models` -> the exact `lmstudio_model_id` is OK iff `loaded_instances` is non-empty
-  (or merely present when `require_model_loaded` is False); fallback `GET /api/v0/models` `state == "loaded"`.
+* AI model   per `ai_provider`: LM Studio `/api/v1/models` (`loaded_instances`, fallback `/api/v0/models`), any
+  OpenAI-compatible `/v1/models`, Anthropic `/v1/models/{id}`, Ollama `/api/tags` + `/api/ps`. "Loaded" only
+  matters for local runtimes (LM Studio, Ollama) and only when `require_model_loaded` is True.
 * Hermes     `GET hermes_health_url` -> 200 and `{"status": "ok"}`.
 * Media services through injected async callables `name -> () -> bool` (the media/subtitle engineers'
   clients plug in via `add_media_check`).
@@ -68,6 +69,7 @@ class Component:
     consecutive_failures: int = 0
     unreachable_streak: int = 0
     unreachable_reported: bool = False
+    unreachable_since: float | None = None
     detail: str = "not checked yet"
     last_ok_at: float | None = None
     checked_at: float | None = None
@@ -89,7 +91,10 @@ class Component:
         if res.reachable:
             self.unreachable_streak = 0
             self.unreachable_reported = False
+            self.unreachable_since = None
         else:
+            if self.unreachable_streak == 0:
+                self.unreachable_since = now
             self.unreachable_streak += 1
 
     def public(self) -> dict[str, Any]:
@@ -119,8 +124,8 @@ class HealthMonitor:
         self._checked_once = False
         self._lock = asyncio.Lock()
         self.core: Core | None = None
-        token = settings.lmstudio_api_token.get_secret_value()
-        register_secret(token)
+        register_secret(settings.lmstudio_api_token.get_secret_value())
+        register_secret(settings.ai_api_key.get_secret_value())
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(min(settings.http_timeout_s, 10.0)),
                                          transport=transport, follow_redirects=False)
 
@@ -147,7 +152,8 @@ class HealthMonitor:
             "availability": self._state.value,
             "public": self._state.public,
             "accepts_new_requests": self._state.accepts_new_requests,
-            "model": self.s.lmstudio_model_id,
+            "model": self.s.ai_model_id,
+            "ai_provider": self.s.ai_kind or "none",
             "require_model_loaded": self.s.require_model_loaded,
             "checked": self._checked_once,
             "components": {n: c.public() for n, c in self._components.items()},
@@ -206,14 +212,74 @@ class HealthMonitor:
         return CheckResult(ok, True, "ok" if ok else "status not ok")
 
     async def _check_lmstudio(self) -> CheckResult:
+        """AI model availability for the configured provider (component name kept as "lmstudio")."""
         if not self.s.lmstudio_enabled:
             return CheckResult(True, True, "disabled (not configured)")
-        base = self.s.lmstudio_url.rstrip("/")
-        model = self.s.lmstudio_model_id
-        headers = {}
-        token = self.s.lmstudio_api_token.get_secret_value()
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        kind = self.s.ai_kind
+        checks = {"lmstudio": self._probe_lmstudio, "openai": self._probe_openai,
+                  "anthropic": self._probe_anthropic, "ollama": self._probe_ollama}
+        probe = checks.get(kind)
+        if probe is None:
+            return CheckResult(False, True, f"unknown AI provider {kind!r} (use {', '.join(checks)})")
+        return await probe(self.s.ai_base_url, self.s.ai_model_id, self.s.ai_secret)
+
+    async def _probe_openai(self, base: str, model: str, key: str) -> CheckResult:
+        """OpenAI-compatible APIs: GET {base}/models lists data[].id (no loaded/unloaded notion)."""
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+        try:
+            r = await self._client.get(url, headers=headers)
+            if r.status_code in (401, 403):
+                return CheckResult(False, True, f"http {r.status_code} (check the API key)")
+            if r.status_code != 200:
+                return CheckResult(False, False, f"http {r.status_code}")
+            ids = {m.get("id") for m in r.json().get("data", []) if isinstance(m, dict)}
+        except (httpx.HTTPError, ValueError, AttributeError) as e:
+            return CheckResult(False, False, type(e).__name__)
+        return CheckResult(True, True, "model available") if model in ids else CheckResult(
+            False, True, "model not present")
+
+    async def _probe_anthropic(self, base: str, model: str, key: str) -> CheckResult:
+        """Anthropic Models API: GET /v1/models/{id} -> 200 when the model exists, 404 when it does not."""
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+        try:
+            r = await self._client.get(f"{base}/v1/models/{model}", headers=headers)
+        except httpx.HTTPError as e:
+            return CheckResult(False, False, type(e).__name__)
+        if r.status_code == 200:
+            return CheckResult(True, True, "model available")
+        if r.status_code == 404:
+            return CheckResult(False, True, "model not present")
+        if r.status_code in (401, 403):
+            return CheckResult(False, True, f"http {r.status_code} (check the API key)")
+        return CheckResult(False, False, f"http {r.status_code}")
+
+    async def _probe_ollama(self, base: str, model: str, key: str) -> CheckResult:
+        """Ollama: /api/tags lists installed models, /api/ps the loaded ones."""
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+
+        def names(payload: dict) -> set[str]:
+            out: set[str] = set()
+            for m in payload.get("models", []):
+                if isinstance(m, dict):
+                    for k in ("name", "model"):
+                        v = str(m.get(k) or "")
+                        out |= {v, v.removesuffix(":latest")}
+            return out
+        try:
+            r = await self._client.get(f"{base}/api/tags", headers=headers)
+            if r.status_code != 200:
+                return CheckResult(False, False, f"http {r.status_code}")
+            if model not in names(r.json()):
+                return CheckResult(False, True, "model not present")
+            r = await self._client.get(f"{base}/api/ps", headers=headers)
+            loaded = r.status_code == 200 and model in names(r.json())
+        except (httpx.HTTPError, ValueError, AttributeError) as e:
+            return CheckResult(False, False, type(e).__name__)
+        return self._model_result(present=True, loaded=loaded)
+
+    async def _probe_lmstudio(self, base: str, model: str, key: str) -> CheckResult:
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
         v1_err = ""
         try:
             r = await self._client.get(f"{base}/api/v1/models", headers=headers)
@@ -264,24 +330,7 @@ class HealthMonitor:
         core = self.core
         if core is None:
             return
-        for comp in self._components.values():
-            if comp.unreachable_streak >= max(1, self.s.max_retries) and not comp.unreachable_reported:
-                comp.unreachable_reported = True
-                try:
-                    eid = await emit(
-                        core.repo, code=EventCode.SERVICE_UNREACHABLE, severity=Severity.ERROR, request=None,
-                        diagnostics={"service": comp.name, "consecutive_failures": comp.unreachable_streak,
-                                     "last_error": comp.detail, "last_ok_at": comp.last_ok_at,
-                                     "availability": self._state.value},
-                        task=f"Explain likely causes of the '{comp.name}' service being unreachable and what the "
-                             "owner should check. Requests already approved keep being monitored.",
-                        cooldown_s=self.s.event_cooldown_s, detail_key=comp.name,
-                        error_code="unreachable", error_message=comp.detail,
-                    )
-                    if eid:
-                        core.wake.dispatch.set()
-                except Exception:
-                    log.exception("failed to emit SERVICE_UNREACHABLE for %s", comp.name)
+        await self._report_outages(core)
         ai_now = "offline" if self._state is Availability.OFFLINE else "online"
         try:
             ai_prev = await core.repo.kv_get(KV_AI_STATE)
@@ -293,12 +342,53 @@ class HealthMonitor:
             return
         if ai_now == "online":
             core.wake.dispatch.set()  # retry events that fell back while Hermes was down
-        if ai_prev is None or core.owner is None:
-            return  # first ever check: record silently
+        if ai_prev is None or core.owner is None or self._ai_quiet:
+            return  # first ever check: record silently; AI changes are not alerted unless they matter
         try:
             await core.owner.send_alert(self._ai_alert_text(ai_now))
         except Exception:
             log.exception("failed to send availability alert")
+
+    @property
+    def _ai_quiet(self) -> bool:
+        """AI model up/down is not worth a Telegram message unless requests depend on it or the owner opted in."""
+        return not (self.s.ai_required_for_requests or self.s.ai_alerts)
+
+    async def _report_outages(self, core: Core) -> None:
+        """One SERVICE_UNREACHABLE per outage episode, after `outage_grace_s`, grouping everything down at once."""
+        now = self._clock()
+        streak = max(1, self.s.max_retries)
+
+        def reportable(c: Component) -> bool:
+            return (c.unreachable_streak > 0 and not c.unreachable_reported
+                    and not (c.name == LMSTUDIO and self._ai_quiet))
+        due = [c for c in self._components.values() if reportable(c) and c.unreachable_streak >= streak
+               and now - (c.unreachable_since or now) >= self.s.outage_grace_s]
+        if not due:
+            return
+        group = sorted((c for c in self._components.values() if reportable(c)), key=lambda c: c.name)
+        for c in group:
+            c.unreachable_reported = True
+        names = [c.name for c in group]
+        many = len(group) > 1
+        try:
+            eid = await emit(
+                core.repo, code=EventCode.SERVICE_UNREACHABLE, severity=Severity.ERROR, request=None,
+                diagnostics={"service": ", ".join(names), "services": {
+                    c.name: {"consecutive_failures": c.unreachable_streak, "last_error": c.detail,
+                             "down_for_s": int(now - (c.unreachable_since or now)), "last_ok_at": c.last_ok_at}
+                    for c in group}, "availability": self._state.value},
+                task=("Several services went unreachable together, which usually means their host or Docker stack "
+                      "restarted; say what to check if they do not come back. " if many else
+                      f"Explain likely causes of the '{names[0]}' service being unreachable and what the owner "
+                      "should check. ") + "Requests already approved keep being monitored.",
+                cooldown_s=self.s.event_cooldown_s, detail_key="+".join(names),
+                error_code="unreachable", error_message="; ".join(f"{c.name}: {c.detail}" for c in group)[:500],
+            )
+            if eid:
+                core.wake.dispatch.set()
+        except Exception:
+            log.exception("failed to emit SERVICE_UNREACHABLE for %s", names)
 
     def _ai_alert_text(self, ai_now: str) -> str:
         h, m = self._components[HERMES], self._components[LMSTUDIO]

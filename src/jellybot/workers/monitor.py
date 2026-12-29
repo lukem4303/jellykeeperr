@@ -62,6 +62,8 @@ from ..state_machine import can_transition
 
 log = logging.getLogger(__name__)
 
+IMPORT_REMINDER_S = 24 * 3600  # a stuck import alerts once, then one reminder after this long
+
 ACTOR = "system"
 MONITORED: tuple[str, ...] = (S.QUEUED.value, S.DOWNLOADING.value, S.STALLED.value, S.IMPORTING.value)
 IMPORT_SIGNAL = frozenset({"importing", "importpending", "imported"})
@@ -438,6 +440,8 @@ class MonitorWorker:
             # F-06: the *arr no longer tracks the import and nothing was imported -> nothing will happen.
             await self._fail_stuck_import(req, waited)
             return
+        if not await self._alert_due(req, "import_timeout"):
+            return
         await self._emit(
             EventCode.IMPORT_FAILED, Severity.ERROR, req,
             {"reason": "jellyfin_not_showing", "waited_s": int(waited), "state": req.state,
@@ -481,7 +485,24 @@ class MonitorWorker:
             detail_key=detail_key,
         )
 
+    async def _alert_due(self, req: RequestRow, kind: str) -> bool:
+        """Per-request alert budget for a condition that can persist for hours: the first alert, then one reminder
+        once `IMPORT_REMINDER_S` has passed, then silence (the condition is still visible in /status and the UI)."""
+        key = f"alerted:{kind}:{req.id}"
+        raw = await self.repo.kv_get(key)
+        now = time.time()
+        try:
+            count, last = (int(raw.split(",")[0]), float(raw.split(",")[1])) if raw else (0, 0.0)
+        except (ValueError, IndexError):
+            count, last = 0, 0.0
+        if count >= 2 or (count == 1 and now - last < IMPORT_REMINDER_S):
+            return False
+        await self.repo.kv_set(key, f"{count + 1},{now}")
+        return True
+
     async def _emit_import_failed(self, req: RequestRow, reason: str, qi: QueueItem) -> None:
+        if not await self._alert_due(req, f"import_failed:{reason}"):
+            return
         await self._emit(
             EventCode.IMPORT_FAILED, Severity.ERROR, req,
             {"reason": reason, "tracked_state": qi.tracked_state, "queue_status": qi.status,

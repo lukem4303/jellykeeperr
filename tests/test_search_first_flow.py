@@ -11,6 +11,7 @@ import httpx
 import pytest
 import respx
 
+from jellybot.bots import render
 from jellybot.core import YEAR_REQUIRED_MESSAGE
 from jellybot.db import StaleState
 from jellybot.models import ApprovalKind, MediaType, RequestSource
@@ -80,7 +81,12 @@ async def test_results_from_indexers_radarr_does_not_use_are_ignored(settings, r
     await pipeline(core, settings).tick()
     cards = request_cards(owner)
     assert len(cards) == 1 and cards[0][1]["release"]["guid"] == "g1"
-    assert cards[0][1]["search"] == {"results": 2, "ignored_indexer": 1, "ignored_identity": 0}
+    search = cards[0][1]["search"]
+    assert {k: search[k] for k in ("results", "ignored_indexer", "ignored_identity")} == {
+        "results": 2, "ignored_indexer": 1, "ignored_identity": 0}
+    assert search["indexers"]["unused"] == {"IndexerD": 1} and search["indexers"]["results"] == {"IndexerA": 1}
+    text = render.tg_card_html(await repo.get(req.id), ApprovalKind.REQUEST, cards[0][1], dry_run=False)
+    assert "Indexers (Radarr)" in text and "Not usable (indexer down or not in Radarr): IndexerD 1" in text
     assert (await repo.get(req.id)).state == S.AWAITING_APPROVAL.value
 
 

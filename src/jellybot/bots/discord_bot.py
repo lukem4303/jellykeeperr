@@ -306,11 +306,20 @@ class DiscordBot:
         """Post the single public status message for a new request and remember where it is."""
         if req.discord_message_id:  # idempotent replay: already posted
             return False
-        msg = await send(build_embed(req))
+        # The pipeline may already have moved on (e.g. "already in Jellyfin" resolves within a second), and its
+        # status edit was skipped because this message did not exist yet: post the current state, not the
+        # submit-time snapshot, then catch up on anything that changed while the message was being sent.
+        posted = await self.core.repo.get(req.id) or req
+        msg = await send(build_embed(posted))
         now = time.time()
         await self.core.repo.update_fields(req.id, discord_channel_id=str(msg.channel.id),
                                            discord_message_id=str(msg.id), discord_last_edit_at=now)
-        self.throttle.record(req.id, req.state, render.embed_fingerprint(render.discord_status_embed(req)), now)
+        self.throttle.record(req.id, posted.state, render.embed_fingerprint(render.discord_status_embed(posted)),
+                             now)
+        fresh = await self.core.repo.get(req.id)
+        if fresh is not None and render.embed_fingerprint(render.discord_status_embed(fresh)) != \
+                render.embed_fingerprint(render.discord_status_embed(posted)):
+            await self.update_status(fresh)
         return True
 
     async def _note_interaction(self, caller: Caller) -> None:

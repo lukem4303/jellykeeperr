@@ -38,7 +38,7 @@ from .. import policy as policy_mod
 from ..core import Core, supersede_proposals
 from ..db import RequestRow, StaleState
 from ..dispatcher.events import emit
-from ..indexers import healed_alert_text
+from ..indexers import healed_alert_text, indexer_summary_lines
 from ..models import (
     TERMINAL_STATES,
     ApprovalKind,
@@ -249,10 +249,14 @@ class SearchResult:
     results: int  # everything Prowlarr returned
     ignored_indexer: int  # not an indexer the target *arr uses
     ignored_identity: int  # wrong title/year/id
+    indexers: dict | None = None  # {"arr", "working", "down", "results": {indexer: n}, "unused": {indexer: n}}
 
     def summary(self) -> dict:
-        return {"results": self.results, "ignored_indexer": self.ignored_indexer,
-                "ignored_identity": self.ignored_identity}
+        out = {"results": self.results, "ignored_indexer": self.ignored_indexer,
+               "ignored_identity": self.ignored_identity}
+        if self.indexers:
+            out["indexers"] = self.indexers
+        return out
 
 
 class PipelineWorker:
@@ -555,14 +559,16 @@ class PipelineWorker:
             query, category = f"{title} {episode_code(req.season, req.episode)}", TV_CATEGORY
         else:
             query, category = f"{title} S{int(req.season):02d}", TV_CATEGORY
-        allowed = await arr.working_indexer_names()
+        overview = await self._indexer_overview(arr)
+        allowed = {n.lower() for n in overview["working"]}
         if not allowed and self.core.indexers is not None:
             # Every indexer is disabled (failures): one self-heal (Test All, cooldown-limited) before giving up.
             check = await self.core.indexers.ensure(req.media_type, label=req.public_id)
             if check.healed:
                 await self._alert(healed_alert_text(check, req.public_id), req)
             if check.ok:
-                allowed = await arr.working_indexer_names()
+                overview = await self._indexer_overview(arr)
+                allowed = {n.lower() for n in overview["working"]}
         if not allowed:
             # Still no usable indexer: any card we sent could never be grabbed. Retry with backoff; the owner is
             # alerted via the service-error path.
@@ -573,19 +579,32 @@ class PipelineWorker:
         cands: list[ReleaseCandidate] = []
         raw_by_guid: dict[str, dict] = {}
         ignored_indexer = ignored_identity = 0
+        used: dict[str, int] = {}
+        unused: dict[str, int] = {}
         for raw in raw_results:
-            name = str(raw.get("indexer") or "").strip().lower()
+            shown = str(raw.get("indexer") or "?").strip()
+            name = shown.lower()
             if not raw.get("guid") or name not in allowed:
                 ignored_indexer += 1
+                unused[shown] = unused.get(shown, 0) + 1
                 continue
+            used[shown] = used.get(shown, 0) + 1
             rc = normalize_prowlarr(raw)
             if not identity_ok(req, raw, rc):
                 ignored_identity += 1
                 continue
             cands.append(rc)
             raw_by_guid[rc.guid] = raw
+        indexers = {"arr": arr.service.title(), "working": overview["working"], "down": overview["down"],
+                    "results": used, "unused": unused}
         return SearchResult(candidates=cands, raw=raw_by_guid, results=len(raw_results),
-                            ignored_indexer=ignored_indexer, ignored_identity=ignored_identity)
+                            ignored_indexer=ignored_indexer, ignored_identity=ignored_identity, indexers=indexers)
+
+    @staticmethod
+    async def _indexer_overview(arr: Any) -> dict[str, list[str]]:
+        if hasattr(arr, "indexer_overview"):
+            return await arr.indexer_overview()
+        return {"working": sorted(await arr.working_indexer_names()), "down": []}  # test doubles
 
     async def _search(self, req: RequestRow) -> None:
         await self.repo.supersede_pending(req.id, ApprovalKind.IDENTITY)
@@ -706,10 +725,12 @@ class PipelineWorker:
             for v in rc.violations:
                 excluded[v.rule] = excluded.get(v.rule, 0) + 1
         if not cands:
+            lines = indexer_summary_lines(found.indexers)
             await self._alert(
                 f"{req.public_id}: no release found for '{redact(req.title, limit=120)}' "
                 f"({found.results} result(s); {found.ignored_indexer} from indexers Radarr/Sonarr do not use, "
-                f"{found.ignored_identity} for another title or year). Use /alt to search again, or /cancel.", new)
+                f"{found.ignored_identity} for another title or year). Use /alt to search again, or /cancel."
+                + ("\n" + "\n".join(lines) if lines else ""), new)
         await self._emit(
             EventCode.NO_QUALIFYING_RELEASE, Severity.WARNING, new,
             {

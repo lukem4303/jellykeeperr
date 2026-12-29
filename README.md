@@ -10,7 +10,7 @@ Requests come in on Discord. You approve the exact torrent on Telegram. Nothing 
 ![Discord](https://img.shields.io/badge/requests-Discord-5865F2?logo=discord&logoColor=white)
 ![Telegram](https://img.shields.io/badge/approvals-Telegram-26A5E4?logo=telegram&logoColor=white)
 ![CI](https://github.com/lukem4303/jellykeeperr/actions/workflows/ci.yml/badge.svg)
-![Version](https://img.shields.io/badge/version-0.2.0-informational)
+![Version](https://img.shields.io/badge/version-0.3.0-informational)
 
 [Features](#-features) ·
 [How it works](#-how-it-works) ·
@@ -179,7 +179,10 @@ All settings live in `~/stacks/jellybot/.env`, with the `JELLYBOT_` prefix. (The
 | `PUBLISH_ADDR` | Address the API/dashboard binds to | `127.0.0.1` |
 | `MEDIA_HOST_PATH` | Host path of your media library (mounted read-only at `/media`) | — |
 | `UID` / `GID` | User/group the container runs as; match your media files' owner for subtitle writes | `1000` / `100` |
-| `LMSTUDIO_URL` / `HERMES_*` | Optional AI layer; blank = disabled | — |
+| `AI_PROVIDER` / `AI_URL` / `AI_MODEL` / `AI_API_KEY` | Optional AI model check: `lmstudio`, `openai` (any OpenAI-compatible API), `anthropic` or `ollama`; blank = disabled (the older `LMSTUDIO_*` settings still work) | — |
+| `HERMES_*` | Optional Hermes agent for plain-language problem reports; blank = disabled | — |
+| `AI_ALERTS` | Telegram alert when the AI model goes down or comes back | `false` |
+| `OUTAGE_GRACE_S` | How long a service must be down before you're alerted; everything down at that point is one alert | `180` |
 | `AI_REQUIRED_FOR_REQUESTS` | Refuse new requests while the AI layer is offline | `false` |
 
 > [!IMPORTANT]
@@ -232,7 +235,7 @@ src/jellybot/
 ├── dashboard/   onboarding wizard, widgets, metrics, static UI
 └── api/         private API used by the Hermes skill
 hermes_skill/    installable Hermes skill
-scripts/         stack.sh (install/up/down/update/status/logs), tooling
+scripts/         stack.sh (install/up/down/update/status/logs), deploy_remote.sh (optional), tooling
 docs/            design, request flow, API reference, security review
 ```
 
@@ -242,6 +245,7 @@ docs/            design, request flow, API reference, security review
 - [Request flow](docs/REQUEST_FLOW.md)
 - [Verified APIs](docs/API_REFERENCE.md)
 - [Dashboard](docs/DASHBOARD.md)
+- [Running it on another host](docs/REMOTE_HOST.md): optional; `scripts/deploy_remote.sh user@host` copies your checkout to another machine and rebuilds only the Jellykeeperr container there (for example inside an existing *arr compose stack)
 
 ## 🩺 Troubleshooting
 

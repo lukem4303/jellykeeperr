@@ -388,6 +388,27 @@ async def test_importing_with_file_on_disk_still_waits_for_jellyfin(settings, re
     assert core.owner.alerts == []
 
 
+async def test_waiting_for_jellyfin_alerts_once_then_one_reminder(settings, repo, core, router):
+    configure(settings)
+    settings.import_timeout_s = 0
+    settings.event_cooldown_s = 0
+    core.owner = RecordingOwner()
+    router.get(path="/api/v3/queue/details").mock(return_value=httpx.Response(200, json=[]))
+    router.get(path="/api/v2/torrents/info").mock(return_value=httpx.Response(200, json=[]))
+    router.get(path="/api/v3/moviefile").mock(return_value=httpx.Response(200, json=[
+        {"id": 9, "path": "/movies/Nosferatu (1922)/Nosferatu.mkv"}]))
+    router.get(path="/Items").mock(return_value=httpx.Response(200, json={"Items": []}))
+    req = await make(repo, MediaType.MOVIE, MOVIE_PATH + [S.DOWNLOADING, S.IMPORTING], **MOVIE_FIELDS, progress=0.9)
+    mon = monitor(core, settings)
+    for _ in range(4):
+        await mon.tick()
+    assert await event_count(repo, "IMPORT_FAILED") == 1  # every 30 s tick, still one alert
+    await repo.kv_set(f"alerted:import_timeout:{req.id}", f"1,{time.time() - 25 * 3600}")
+    await mon.tick()
+    await mon.tick()
+    assert await event_count(repo, "IMPORT_FAILED") == 2  # one reminder after 24 h, then silence
+
+
 async def test_repeated_internal_errors_fail_the_request_once_after_max_retries(settings, repo, core, router):
     configure(settings)
     settings.max_retries = 3

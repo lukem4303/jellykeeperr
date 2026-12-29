@@ -357,7 +357,8 @@ async def test_search_query_is_title_season_episode_and_proposes_the_episode(set
     assert params["query"] == "Flash Gordon S01E05" and params["categories"] == "5000"
     (token, body), = request_cards(owner)
     assert body["release"]["guid"] == "g-ep5"
-    assert body["search"] == {"results": 3, "ignored_indexer": 0, "ignored_identity": 0}
+    assert {k: body["search"][k] for k in ("results", "ignored_indexer", "ignored_identity")} == {
+        "results": 3, "ignored_indexer": 0, "ignored_identity": 0}
     assert body["season"] == 1 and body["episode"] == 5
     assert (await repo.get(req.id)).state == S.AWAITING_APPROVAL.value
     assert (await repo.get_approval(token))["kind"] == "request"

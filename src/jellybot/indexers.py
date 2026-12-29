@@ -143,3 +143,31 @@ def healed_alert_text(check: IndexerCheck, public_id: str) -> str:
 
 INDEXER_TASK = ("Sonarr/Radarr report all indexers down. Explain the likely cause from the failure messages "
                 "(rate limiting, FlareSolverr, Prowlarr down, VPN) and give the owner 1–3 concrete steps.")
+
+
+def indexer_summary_lines(info: Any, *, max_names: int = 12) -> list[str]:
+    """Plain-text lines for a card or alert: which of the *arr's indexers work, which are down, and where the
+    search results came from (results from indexers the *arr does not have cannot be grabbed)."""
+    if not isinstance(info, dict):
+        return []
+    arr = str(info.get("arr") or "the *arr")
+    working = [str(n) for n in info.get("working") or []]
+    down = [str(n) for n in info.get("down") or []]
+
+    def names(items: list[str]) -> str:
+        return ", ".join(items[:max_names]) + (f" +{len(items) - max_names}" if len(items) > max_names else "")
+
+    def counts(d: Any) -> str:
+        pairs = sorted(((str(k), int(v)) for k, v in (d or {}).items()), key=lambda kv: (-kv[1], kv[0].lower()))
+        return ", ".join(f"{k} {v}" for k, v in pairs[:max_names])
+    total = len(working) + len(down)
+    lines = [f"Indexers ({arr}): {len(working)} of {total} working" + (f": {names(working)}" if working else "")]
+    if down:
+        lines.append(f"Down: {names(down)}")
+    used = counts(info.get("results"))
+    unused = counts(info.get("unused"))
+    if used:
+        lines.append(f"Results from: {used}")
+    if unused:
+        lines.append(f"Not usable (indexer down or not in {arr}): {unused}")
+    return lines

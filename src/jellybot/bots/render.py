@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from ..db import RequestRow
+from ..indexers import indexer_summary_lines
 from ..models import ApprovalKind, episode_code
 from ..models import RequestState as S
 from ..sanitize import discord_escape, html_escape, redact
@@ -168,9 +169,24 @@ def failure_detail(error_code: str | None) -> str | None:
     return FAILURE_DETAIL.get(str(error_code or "").strip().lower())
 
 
+def already_in_library(req: RequestRow) -> bool:
+    return req.state_enum is S.FAILED and str(req.error_code or "").strip().lower() == "already_available"
+
+
+def already_in_library_text(req: RequestRow) -> str:
+    """The requester-facing answer when the title is already in Jellyfin (not an error)."""
+    if req.media_type == "tv" and req.season is not None:
+        what = (f"Episode {episode_code(int(req.season), int(req.episode))}" if req.episode is not None
+                else f"Season {int(req.season)}")
+        return f"{what} is already in Jellyfin (every episode is there), so nothing was downloaded. Enjoy!"
+    return "This is already in Jellyfin, so nothing was downloaded. You can watch it now. Enjoy!"
+
+
 def public_status_line(req: RequestRow) -> str:
     """One line for /jellyrequests (already Discord-escaped)."""
     st = req.state_enum
+    if already_in_library(req):
+        return " · ".join([f"**{req.public_id}**", discord_escape(req_label(req)), "Already in Jellyfin"])
     parts = [f"**{req.public_id}**", discord_escape(req_label(req)), public_status_label(st)]
     if st is S.FAILED and failure_detail(req.error_code):
         parts.append(failure_detail(req.error_code) or "")
@@ -185,6 +201,16 @@ def public_status_line(req: RequestRow) -> str:
 def discord_status_embed(req: RequestRow) -> dict[str, Any]:
     """Data for the public status embed. Only public fields are read here."""
     st = req.state_enum
+    kind = "TV" if req.media_type == "tv" else "Movie"
+    requester = discord_escape(str(req.requester_name or "someone")[:64])
+    if already_in_library(req):
+        return {
+            "title": discord_escape(req_label(req))[:250],
+            "description": f"{kind} request by {requester}\n{already_in_library_text(req)}",
+            "colour": _GREEN,
+            "fields": [("Status", "\u2705 Already in Jellyfin", True)],
+            "footer": f"Request {req.public_id}",
+        }
     fields: list[tuple[str, str, bool]] = [("Status", public_status_label(st), True)]
     if st is S.FAILED and failure_detail(req.error_code):
         fields.append(("Details", failure_detail(req.error_code) or "", False))
@@ -193,8 +219,6 @@ def discord_status_embed(req: RequestRow) -> dict[str, Any]:
         if bar:
             fields.append(("Progress", bar, False))
         fields.append(("ETA", humanize_eta(req.eta_seconds), True))
-    kind = "TV" if req.media_type == "tv" else "Movie"
-    requester = discord_escape(str(req.requester_name or "someone")[:64])
     desc = f"{kind} request by {requester}"
     if st is S.AWAITING_APPROVAL:
         desc += f"\n{APPROVAL_POLICY}"
@@ -390,6 +414,7 @@ def _release_card_lines(rel: Mapping[str, Any], body: Mapping[str, Any]) -> list
             f"Search: {_h(search.get('results'))} result(s) · {_h(search.get('ignored_indexer', 0))} ignored "
             f"(indexer not used by Radarr/Sonarr) · {_h(search.get('ignored_identity', 0))} ignored "
             "(other title or year)")
+        lines.extend(_h(line) for line in indexer_summary_lines(search.get("indexers")))
     return lines
 
 

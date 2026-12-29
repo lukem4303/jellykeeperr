@@ -300,7 +300,6 @@ async def test_status_hides_release_tracker_url_and_secrets(settings, repo):
 @pytest.mark.parametrize(
     "code, friendly",
     [
-        ("already_available", "Already available on Jellyfin"),
         ("not_found", "Couldn't find that title. Check the name and year."),
         ("dry_run", "Test mode: approved but not downloaded"),
     ],
@@ -435,6 +434,40 @@ async def test_status_message_edits_are_throttled_per_request(settings, repo):
     bot.throttle.DOWNLOAD_SCHEDULE = ((float("inf"), 0.0),)  # simulate the download cadence having elapsed
     await bot.update_status(await repo.get(rid))
     assert len(bot.edits) == 2  # interval elapsed: progress goes through
+
+
+async def test_status_message_shows_a_result_that_arrived_before_it_was_posted(settings, repo):
+    """'Already in Jellyfin' resolves within a second: the first post must show it, not the submit snapshot."""
+    s = dsettings(settings)
+    core, _owner, _tg = make_core(s, repo)
+    bot = RecordingDiscordBot(core, s)
+    res = await submit_discord(core, bot)
+    rid = res.request.id
+    await repo.transition(rid, S.FAILED, actor="test", error_code="already_available")
+    await bot.update_status(await repo.get(rid))  # the pipeline's edit: no message yet, skipped
+    posted: list[str] = []
+
+    async def send(embed):
+        posted.append(embed_text(embed))
+        return SimpleNamespace(id=901, channel=SimpleNamespace(id=5))
+
+    assert await bot.publish_status(res.request, send)  # stale submit-time row, as the slash command passes it
+    assert "Already in Jellyfin" in posted[0]
+
+
+async def test_status_message_catches_up_on_a_change_during_posting(settings, repo):
+    s = dsettings(settings)
+    core, _owner, _tg = make_core(s, repo)
+    bot = RecordingDiscordBot(core, s)
+    res = await submit_discord(core, bot)
+    rid = res.request.id
+
+    async def send(embed):
+        await repo.transition(rid, S.FAILED, actor="test", error_code="already_available")  # races the post
+        return SimpleNamespace(id=902, channel=SimpleNamespace(id=5))
+
+    assert await bot.publish_status(res.request, send)
+    assert len(bot.edits) == 1 and "Already in Jellyfin" in bot.edits[0]
 
 
 # --- Telegram: owner gate ---------------------------------------------------------------------
@@ -732,3 +765,13 @@ async def test_say_replies_under_request_and_ignores_non_owner(settings, repo):
     assert d.sent[-1] == (100, "almost done", 777)
     assert await owner.handle_text("/say 1 hi", 999, 999) is None  # non-owner: no reply, nothing sent
     assert len(d.sent) == 1
+
+
+def test_already_in_jellyfin_is_a_clear_green_answer_not_a_failure():
+    row = FakeRow(state="failed", error_code="already_available", error_message="internal")
+    embed = render.discord_status_embed(row)
+    assert embed["colour"] == 0x2ECC71 and ("Status", "\u2705 Already in Jellyfin", True) in embed["fields"]
+    assert "already in Jellyfin" in embed["description"] and "Failed" not in embed_text(build_embed_from(row))
+    assert "Already in Jellyfin" in render.public_status_line(row)
+    tv = FakeRow(state="failed", error_code="already_available", media_type="tv", season=2, episode=None)
+    assert "Season 2 is already in Jellyfin" in render.discord_status_embed(tv)["description"]

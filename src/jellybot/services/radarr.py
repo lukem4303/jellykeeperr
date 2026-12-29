@@ -82,24 +82,26 @@ class ArrClient(BaseClient):
         without it (404) report the same thing through `GET /api/v3/health` (IndexerStatusCheck /
         IndexerLongTermStatusCheck list the disabled indexers; IndexerSearchCheck means none can search).
         """
+        return {n.lower() for n in (await self.indexer_overview())["working"]}
+
+    async def indexer_overview(self) -> dict[str, list[str]]:
+        """{"working": [...], "down": [...]}: display names (without " (Prowlarr)") of the indexers this *arr has
+        with interactive search on, split by whether it can search them right now. Same rules as
+        `working_indexer_names`."""
         raw = await self.get("/api/v3/indexer") or []
         disabled_ids, disabled_names, none_searchable = await self._indexer_failures()
-        if none_searchable:
-            return set()
-        names: set[str] = set()
+        working: list[str] = []
+        down: list[str] = []
         for item in raw if isinstance(raw, list) else []:
             if not isinstance(item, dict) or not item.get("enableInteractiveSearch", True):
                 continue
-            if int(item.get("id") or 0) in disabled_ids:
+            full = str(item.get("name") or "").strip()
+            name = full[: -len(PROWLARR_SUFFIX)].strip() if full.endswith(PROWLARR_SUFFIX) else full
+            if not name:
                 continue
-            name = str(item.get("name") or "").strip()
-            if name.lower() in disabled_names:
-                continue
-            if name.endswith(PROWLARR_SUFFIX):
-                name = name[: -len(PROWLARR_SUFFIX)].strip()
-            if name:
-                names.add(name.lower())
-        return names
+            bad = none_searchable or int(item.get("id") or 0) in disabled_ids or full.lower() in disabled_names
+            (down if bad else working).append(name)
+        return {"working": sorted(working, key=str.lower), "down": sorted(down, key=str.lower)}
 
     async def _indexer_failures(self) -> tuple[set[int], set[str], bool]:
         """(disabled indexer ids, disabled full indexer names lower-cased, no indexer can search at all)."""

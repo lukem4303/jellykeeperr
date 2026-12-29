@@ -6,7 +6,9 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import httpx
+import pytest
 import respx
+from pydantic import SecretStr
 
 from jellybot import db
 from jellybot.config import Settings
@@ -68,10 +70,10 @@ def mount(router: respx.MockRouter, w: World) -> None:
 
 
 @asynccontextmanager
-async def harness(settings: Settings, w: World, media=None):
+async def harness(settings: Settings, w: World, media=None, clock=None):
     with respx.mock(assert_all_called=False, assert_all_mocked=True) as router:
         mount(router, w)
-        mon = HealthMonitor(settings, media_checks=media)
+        mon = HealthMonitor(settings, media_checks=media, **({"clock": clock} if clock else {}))
         try:
             yield mon, router
         finally:
@@ -220,7 +222,7 @@ async def test_run_loops_until_stop(tmp_path):
 
 
 async def test_service_unreachable_event_emitted_once_per_episode(tmp_path):
-    s = build_settings(tmp_path, max_retries=3)
+    s = build_settings(tmp_path, max_retries=3, outage_grace_s=0)
     conn = await db.connect(s.db_path)
     try:
         repo = db.Repo(conn)
@@ -252,7 +254,7 @@ class FakeOwner:
 
 
 async def test_ai_transition_alerts_owner_once_each_way(tmp_path):
-    s = build_settings(tmp_path)
+    s = build_settings(tmp_path, ai_alerts=True)
     conn = await db.connect(s.db_path)
     try:
         repo = db.Repo(conn)
@@ -273,3 +275,81 @@ async def test_ai_transition_alerts_owner_once_each_way(tmp_path):
             assert len(core.owner.alerts) == 2 and "back ONLINE" in core.owner.alerts[1]
     finally:
         await conn.close()
+
+
+async def test_ai_changes_are_silent_by_default(tmp_path):
+    s = build_settings(tmp_path)
+    conn = await db.connect(s.db_path)
+    try:
+        repo = db.Repo(conn)
+        w = World()
+        async with harness(s, w) as (mon, _):
+            core = Core(s, repo, mon)
+            core.owner = FakeOwner()
+            mon.bind(core)
+            await mon.check_once()
+            w.loaded = False
+            for _ in range(5):
+                await mon.check_once()
+            w.loaded = True
+            await mon.check_once()
+            assert core.owner.alerts == []
+    finally:
+        await conn.close()
+
+
+async def test_outages_wait_for_grace_and_are_grouped(tmp_path):
+    s = build_settings(tmp_path, max_retries=2, outage_grace_s=180)
+    now = [1000.0]
+    conn = await db.connect(s.db_path)
+    try:
+        repo = db.Repo(conn)
+        w = World()
+        radarr, sonarr = Toggle(), Toggle()
+        async with harness(s, w, media={"radarr": radarr, "sonarr": sonarr}, clock=lambda: now[0]) as (mon, _):
+            core = Core(s, repo, mon)
+            mon.bind(core)
+            await mon.check_once()
+            radarr.ok = sonarr.ok = False  # the arr stack restarts
+            for _ in range(4):
+                now[0] += 30
+                await mon.check_once()
+            cur = await conn.execute("SELECT payload FROM events WHERE code=?", (EventCode.SERVICE_UNREACHABLE.value,))
+            assert await cur.fetchall() == []  # 120 s: still inside the grace period
+            for _ in range(3):
+                now[0] += 30
+                await mon.check_once()
+            cur = await conn.execute("SELECT payload FROM events WHERE code=?", (EventCode.SERVICE_UNREACHABLE.value,))
+            rows = await cur.fetchall()
+            assert len(rows) == 1 and '"service": "radarr, sonarr"' in rows[0]["payload"]
+    finally:
+        await conn.close()
+
+
+@pytest.mark.parametrize(("provider", "url", "routes", "expect_ok"), [
+    ("openai", "https://ai.example/v1",
+     [("GET", "https://ai.example/v1/models", 200, {"data": [{"id": "m1"}, {"id": "m2"}]})], True),
+    ("openai", "https://ai.example/v1",
+     [("GET", "https://ai.example/v1/models", 200, {"data": [{"id": "other"}]})], False),
+    ("anthropic", "https://anthropic.example",
+     [("GET", "https://anthropic.example/v1/models/m1", 200, {"id": "m1"})], True),
+    ("anthropic", "https://anthropic.example",
+     [("GET", "https://anthropic.example/v1/models/m1", 404, {"error": {}})], False),
+    ("ollama", "http://ollama.example:11434",
+     [("GET", "http://ollama.example:11434/api/tags", 200, {"models": [{"name": "m1:latest"}]}),
+      ("GET", "http://ollama.example:11434/api/ps", 200, {"models": [{"name": "m1:latest"}]})], True),
+    ("ollama", "http://ollama.example:11434",
+     [("GET", "http://ollama.example:11434/api/tags", 200, {"models": [{"name": "m1"}]}),
+      ("GET", "http://ollama.example:11434/api/ps", 200, {"models": []})], False),  # installed, not loaded
+])
+async def test_ai_provider_model_checks(tmp_path, provider, url, routes, expect_ok):
+    s = build_settings(tmp_path, ai_provider=provider, ai_url=url, ai_model="m1", ai_api_key=SecretStr("k"))
+    with respx.mock(assert_all_called=False, assert_all_mocked=True) as router:
+        for method, u, status, body in routes:
+            router.request(method, u).mock(return_value=httpx.Response(status, json=body))
+        mon = HealthMonitor(s)
+        try:
+            res = await mon._check_lmstudio()
+        finally:
+            await mon.aclose()
+    assert res.ok is expect_ok

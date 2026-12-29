@@ -52,6 +52,11 @@ def _csv_ints(v: object) -> object:
     return v
 
 
+
+AI_DEFAULT_URLS = {"openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com",
+                   "ollama": "http://localhost:11434"}
+AI_PROVIDERS = ("lmstudio", "openai", "anthropic", "ollama")
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="JELLYBOT_", env_file=".env", extra="ignore", env_ignore_empty=True)
 
@@ -90,6 +95,16 @@ class Settings(BaseSettings):
     lmstudio_url: str = ""
     lmstudio_model_id: str = ""
     lmstudio_api_token: SecretStr = SecretStr("")  # only if LM Studio auth is enabled
+    # Generic AI provider (takes precedence over the lmstudio_* settings when ai_provider is set):
+    # lmstudio | openai (any OpenAI-compatible API: OpenAI, OpenRouter, Groq, vLLM, LocalAI, llama.cpp ...)
+    # | anthropic | ollama. Jellykeeperr only checks that ai_model is available; Hermes does the inference.
+    ai_provider: str = ""
+    ai_url: str = ""  # blank = the provider's public default (openai/anthropic) or http://localhost:11434 (ollama)
+    ai_model: str = ""
+    ai_api_key: SecretStr = SecretStr("")
+    # Send Telegram alerts when the AI model/provider goes down or comes back (only relevant when
+    # ai_required_for_requests is true; otherwise the AI being down changes nothing for requests).
+    ai_alerts: bool = False
     hermes_webhook_url: str = ""
     hermes_webhook_secret: SecretStr = SecretStr("")
     hermes_health_url: str = ""
@@ -183,6 +198,9 @@ class Settings(BaseSettings):
     http_timeout_s: float = 15.0
     user_active_request_limit: int = 5  # per-Discord-user quota (Seerr-style)
     event_cooldown_s: int = 1800
+    # A service must stay unreachable this long before the owner is told; everything that is down at that moment
+    # is reported in one alert (a stack restart = one message, not one per service).
+    outage_grace_s: int = 180
 
     @classmethod
     def settings_customise_sources(cls, settings_cls: Any, init_settings: Any, env_settings: Any,
@@ -196,8 +214,34 @@ class Settings(BaseSettings):
         return _csv_ints(v)
 
     @property
+    def ai_kind(self) -> str:
+        """Effective AI provider: the explicit ai_provider, else "lmstudio" when the legacy lmstudio_url is set."""
+        kind = self.ai_provider.strip().lower()
+        if kind in ("", "none", "off"):
+            return "lmstudio" if self.lmstudio_url.strip() and kind == "" else ""
+        return kind
+
+    @property
+    def ai_base_url(self) -> str:
+        if self.ai_provider.strip():
+            url = self.ai_url.strip() or AI_DEFAULT_URLS.get(self.ai_kind, "")
+        else:
+            url = self.lmstudio_url.strip()
+        return url.rstrip("/")
+
+    @property
+    def ai_model_id(self) -> str:
+        return (self.ai_model if self.ai_provider.strip() else self.lmstudio_model_id).strip()
+
+    @property
+    def ai_secret(self) -> str:
+        key = self.ai_api_key if self.ai_provider.strip() else self.lmstudio_api_token
+        return key.get_secret_value()
+
+    @property
     def lmstudio_enabled(self) -> bool:
-        return bool(self.lmstudio_url.strip())
+        """True when an AI model check is configured (any provider; the name is kept for compatibility)."""
+        return bool(self.ai_kind and self.ai_base_url and self.ai_model_id)
 
     @property
     def hermes_enabled(self) -> bool:
